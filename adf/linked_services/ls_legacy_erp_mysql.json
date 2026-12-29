@@ -1,0 +1,32 @@
+{
+  "name": "ls_legacy_erp_mysql",
+  "properties": {
+    "description": "Self-Hosted Integration Runtime connection to on-prem legacy ERP MySQL source.",
+    "type": "MySql",
+    "connectVia": {
+      "referenceName": "shir-onprem-erp-01",
+      "type": "IntegrationRuntimeReference"
+    },
+    "typeProperties": {
+      "server": "@{linkedService().erp_host}",
+      "port": 3306,
+      "database": "legacy_erp_prod",
+      "username": "svc_adf_reader",
+      "sslMode": 2,
+      "password": {
+        "type": "AzureKeyVaultSecret",
+        "store": {
+          "referenceName": "ls_azure_keyvault",
+          "type": "LinkedServiceReference"
+        },
+        "secretName": "erp-mysql-reader-pwd"
+      }
+    },
+    "parameters": {
+      "erp_host": {
+        "type": "String",
+        "defaultValue": "erp-db-prod.corp.local"
+      }
+    }
+  }
+}

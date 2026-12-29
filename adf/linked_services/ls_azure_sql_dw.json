@@ -1,0 +1,14 @@
+{
+  "name": "ls_azure_sql_dw",
+  "properties": {
+    "description": "Managed Identity connection to target Azure SQL Data Warehouse.",
+    "type": "AzureSqlDatabase",
+    "typeProperties": {
+      "server": "sql-erp-dw-prod.database.windows.net",
+      "database": "erp_analytics_dw",
+      "authenticationType": "SystemAssignedManagedIdentity",
+      "encrypt": "mandatory",
+      "trustServerCertificate": false
+    }
+  }
+}

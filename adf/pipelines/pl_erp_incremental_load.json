@@ -1,0 +1,202 @@
+{
+  "name": "pl_erp_incremental_load",
+  "properties": {
+    "description": "Watermark-driven incremental migration from legacy ERP MySQL/Oracle into Azure SQL Star Schema via staging + MERGE stored procedure.",
+    "parameters": {
+      "entity_name": {
+        "type": "String",
+        "defaultValue": "erp_orders"
+      },
+      "staging_table": {
+        "type": "String",
+        "defaultValue": "stg.erp_orders_stage"
+      },
+      "merge_stored_proc": {
+        "type": "String",
+        "defaultValue": "dw.usp_merge_orders_batch"
+      }
+    },
+    "activities": [
+      {
+        "name": "Lookup_Old_Watermark",
+        "type": "Lookup",
+        "policy": {
+          "timeout": "0.00:10:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 30
+        },
+        "typeProperties": {
+          "source": {
+            "type": "AzureSqlSource",
+            "sqlReaderQuery": {
+              "value": "SELECT COALESCE(MAX(last_watermark_ts), '1900-01-01 00:00:00') AS watermark_ts FROM ops.etl_watermark WHERE entity_name = '@{pipeline().parameters.entity_name}'",
+              "type": "Expression"
+            }
+          },
+          "dataset": {
+            "referenceName": "ds_azure_sql_control",
+            "type": "DatasetReference"
+          }
+        }
+      },
+      {
+        "name": "Lookup_Source_Max_Timestamp",
+        "type": "Lookup",
+        "policy": {
+          "timeout": "0.00:10:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 30
+        },
+        "typeProperties": {
+          "source": {
+            "type": "MySqlSource",
+            "query": {
+              "value": "SELECT MAX(updated_at) AS max_updated_at FROM @{pipeline().parameters.entity_name}",
+              "type": "Expression"
+            }
+          },
+          "dataset": {
+            "referenceName": "ds_erp_generic_table",
+            "type": "DatasetReference",
+            "parameters": {
+              "table_name": {
+                "value": "@pipeline().parameters.entity_name",
+                "type": "Expression"
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "Copy_Incremental_ERP_To_Staging",
+        "type": "Copy",
+        "dependsOn": [
+          {
+            "activity": "Lookup_Old_Watermark",
+            "dependencyConditions": ["Succeeded"]
+          },
+          {
+            "activity": "Lookup_Source_Max_Timestamp",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "policy": {
+          "timeout": "0.01:00:00",
+          "retry": 3,
+          "retryIntervalInSeconds": 60
+        },
+        "typeProperties": {
+          "source": {
+            "type": "MySqlSource",
+            "query": {
+              "value": "SELECT * FROM @{pipeline().parameters.entity_name} WHERE updated_at > '@{activity('Lookup_Old_Watermark').output.firstRow.watermark_ts}' AND updated_at <= '@{activity('Lookup_Source_Max_Timestamp').output.firstRow.max_updated_at}'",
+              "type": "Expression"
+            }
+          },
+          "sink": {
+            "type": "AzureSqlSink",
+            "preCopyScript": {
+              "value": "TRUNCATE TABLE @{pipeline().parameters.staging_table};",
+              "type": "Expression"
+            },
+            "writeBehavior": "insert",
+            "tableOption": "none"
+          }
+        },
+        "inputs": [
+          {
+            "referenceName": "ds_erp_generic_table",
+            "type": "DatasetReference",
+            "parameters": {
+              "table_name": {
+                "value": "@pipeline().parameters.entity_name",
+                "type": "Expression"
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "referenceName": "ds_azure_sql_staging",
+            "type": "DatasetReference",
+            "parameters": {
+              "table_name": {
+                "value": "@pipeline().parameters.staging_table",
+                "type": "Expression"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "Execute_Idempotent_Merge",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "Copy_Incremental_ERP_To_Staging",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "linkedServiceName": {
+          "referenceName": "ls_azure_sql_dw",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "storedProcedureName": {
+            "value": "@pipeline().parameters.merge_stored_proc",
+            "type": "Expression"
+          },
+          "storedProcedureParameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "String"
+            }
+          }
+        }
+      },
+      {
+        "name": "Update_Watermark_Control",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "Execute_Idempotent_Merge",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "linkedServiceName": {
+          "referenceName": "ls_azure_sql_dw",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "storedProcedureName": "ops.usp_update_watermark",
+          "storedProcedureParameters": {
+            "entity_name": {
+              "value": {
+                "value": "@pipeline().parameters.entity_name",
+                "type": "Expression"
+              },
+              "type": "String"
+            },
+            "new_watermark_ts": {
+              "value": {
+                "value": "@activity('Lookup_Source_Max_Timestamp').output.firstRow.max_updated_at",
+                "type": "Expression"
+              },
+              "type": "DateTime"
+            },
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "String"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
